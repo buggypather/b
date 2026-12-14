@@ -1,0 +1,35 @@
+# b: a runtime for LittleBit models
+
+Samsung's [LittleBit](https://github.com/SamsungLabs/LittleBit) and LittleBit-2 squeeze a language model
+below one bit per weight. Their repo trains and evaluates such models with PyTorch on a GPU. This project is
+a small, separate **runtime**: a program that loads a LittleBit checkpoint and runs it on an ordinary
+computer, with no PyTorch and no GPU.
+
+Status: **step 1 of 5 done** (see [PLAN.md](PLAN.md)). A NumPy layer that matches Samsung's own PyTorch layer.
+
+## What is here
+
+- `lbrt/bits.py`: reads and writes the packed weight format (+1/-1 matrices, 32 to a word).
+- `lbrt/layer.py`: one LittleBit layer in plain NumPy, `y = ((((x * v2) @ V^T) * (v1 * u2)) @ U^T) * u1`, plus the optional residual path.
+- `tests/`: checks that our layer and packer give the same numbers as Samsung's code, on random weights, odd sizes, bias and residual.
+
+## Run the tests
+
+```
+pip install numpy pytest            # tests/test_bits.py
+pip install torch transformers      # also needed for tests/test_matches_reference.py
+git clone https://github.com/SamsungLabs/LittleBit ../LittleBit
+python -m pytest
+```
+
+Set `LITTLEBIT_REPO` if the clone is somewhere else. Without it, the comparison tests skip themselves.
+
+## Not here yet
+
+No real model has been run. Samsung's repo is training code and links no finished checkpoints (as of December 2026), so a
+checkpoint has to be trained first or published later. See the plan.
+
+## Licence
+
+The code in this repo is MIT (see LICENSE). Samsung's LittleBit repo is CC BY-NC 4.0, which allows non-commercial use only; this
+project reads its published format and does not copy its code, but anything built from their trained weights may carry their terms.
