@@ -1,0 +1,116 @@
+"""A Llama-style model (Llama, and the many models built the same way) in plain NumPy.
+
+Everything except the embedding table, the norms and `lm_head` is a LittleBit layer. Slow but simple: this
+is the answer key the fast C version is checked against. Works on one token or a whole prompt at a time,
+with a key/value cache so a reply can be generated one token at a time.
+"""
+from __future__ import annotations
+import numpy as np
+from .layer import LittleBitLayer
+
+
+class Dense:
+    """An ordinary (unquantized) linear layer: y = x @ W^T + b."""
+    def __init__(self, weight: np.ndarray, bias: np.ndarray | None = None):
+        self.w = np.asarray(weight, dtype=np.float32)
+        self.b = None if bias is None else np.asarray(bias, dtype=np.float32)
+
+    def __call__(self, x):
+        y = x @ self.w.T
+        return y if self.b is None else y + self.b
+
+
+def load_linear(state: dict, prefix: str):
+    """prefix like 'model.layers.0.mlp.up_proj.' -> LittleBitLayer if packed, else Dense."""
+    bias = state.get(prefix + "bias")
+    bias = None if bias is None else np.asarray(bias, dtype=np.float32)
+    if prefix + "U_packed" in state:
+        return LittleBitLayer.from_state(state, prefix, bias)
+    return Dense(state[prefix + "weight"], bias)
+
+
+def rms_norm(x, w, eps):
+    x = x.astype(np.float32)
+    return x / np.sqrt((x * x).mean(-1, keepdims=True) + eps) * w
+
+
+def silu(x):
+    return x / (1.0 + np.exp(-x))
+
+
+def rope_tables(head_dim, positions, theta):
+    inv = 1.0 / (theta ** (np.arange(0, head_dim, 2, dtype=np.float32) / head_dim))
+    f = positions[:, None].astype(np.float32) * inv[None, :]
+    emb = np.concatenate([f, f], axis=-1)
+    return np.cos(emb), np.sin(emb)
+
+
+def rotate_half(x):
+    h = x.shape[-1] // 2
+    return np.concatenate([-x[..., h:], x[..., :h]], axis=-1)
+
+
+class LlamaModel:
+    def __init__(self, config: dict, state: dict):
+        c = config
+        if c.get("rope_scaling") not in (None, {}) and (c["rope_scaling"].get("rope_type", c["rope_scaling"].get("type")) not in (None, "default")):
+            raise NotImplementedError(f"rope_scaling {c['rope_scaling']} is not supported yet")
+        self.n_layers = c["num_hidden_layers"]
+        self.n_heads = c["num_attention_heads"]
+        self.n_kv = c.get("num_key_value_heads", self.n_heads)
+        self.hidden = c["hidden_size"]
+        self.head_dim = c.get("head_dim") or self.hidden // self.n_heads
+        self.eps = c.get("rms_norm_eps", 1e-5)
+        self.theta = c.get("rope_theta", 10000.0)
+        f32 = lambda k: np.asarray(state[k], dtype=np.float32)
+        self.embed = f32("model.embed_tokens.weight")
+        self.norm = f32("model.norm.weight")
+        head = state.get("lm_head.weight")
+        self.lm_head = self.embed if head is None else np.asarray(head, dtype=np.float32)   # tied weights
+        self.layers = []
+        for i in range(self.n_layers):
+            p = f"model.layers.{i}."
+            self.layers.append({
+                "in_norm": f32(p + "input_layernorm.weight"),
+                "post_norm": f32(p + "post_attention_layernorm.weight"),
+                **{n: load_linear(state, p + f"self_attn.{n}.") for n in ("q_proj", "k_proj", "v_proj", "o_proj")},
+                **{n: load_linear(state, p + f"mlp.{n}.") for n in ("gate_proj", "up_proj", "down_proj")},
+            })
+
+    def new_cache(self):
+        return [None] * self.n_layers
+
+    def forward(self, ids, cache=None):
+        """ids: list/array of token ids (the new ones). Returns logits (len(ids), vocab). Updates `cache` in place."""
+        ids = np.asarray(ids)
+        cache = self.new_cache() if cache is None else cache
+        past = 0 if cache[0] is None else cache[0][0].shape[0]
+        n = len(ids)
+        x = self.embed[ids]
+        cos, sin = rope_tables(self.head_dim, np.arange(past, past + n), self.theta)
+        for li, L in enumerate(self.layers):
+            h = rms_norm(x, L["in_norm"], self.eps)
+            q = L["q_proj"](h).reshape(n, self.n_heads, self.head_dim)
+            k = L["k_proj"](h).reshape(n, self.n_kv, self.head_dim)
+            v = L["v_proj"](h).reshape(n, self.n_kv, self.head_dim)
+            c, s = cos[:, None, :], sin[:, None, :]
+            q = q * c + rotate_half(q) * s
+            k = k * c + rotate_half(k) * s
+            if cache[li] is not None:
+                k = np.concatenate([cache[li][0], k], axis=0)
+                v = np.concatenate([cache[li][1], v], axis=0)
+            cache[li] = (k, v)
+            rep = self.n_heads // self.n_kv
+            kk, vv = np.repeat(k, rep, axis=1), np.repeat(v, rep, axis=1)          # (T, heads, d)
+            scores = np.einsum("nhd,thd->hnt", q, kk) / np.sqrt(self.head_dim)
+            T = kk.shape[0]
+            mask = np.arange(T)[None, :] > (np.arange(n)[:, None] + past)          # a token cannot see later ones
+            scores = np.where(mask[None], -np.inf, scores)
+            scores = scores - scores.max(-1, keepdims=True)
+            w = np.exp(scores)
+            w /= w.sum(-1, keepdims=True)
+            att = np.einsum("hnt,thd->nhd", w, vv).reshape(n, self.n_heads * self.head_dim)
+            x = x + L["o_proj"](att)
+            h = rms_norm(x, L["post_norm"], self.eps)
+            x = x + L["down_proj"](silu(L["gate_proj"](h)) * L["up_proj"](h))
+        return rms_norm(x, self.norm, self.eps) @ self.lm_head.T

@@ -5,13 +5,16 @@ below one bit per weight. Their repo trains and evaluates such models with PyTor
 a small, separate **runtime**: a program that loads a LittleBit checkpoint and runs it on an ordinary
 computer, with no PyTorch and no GPU.
 
-Status: **step 1 of 5 done** (see [PLAN.md](PLAN.md)). A NumPy layer that matches Samsung's own PyTorch layer.
+Status: **steps 1 and 2 of 5 done** (see [PLAN.md](PLAN.md)). A whole Llama-style model, loaded from a checkpoint folder and run in
+NumPy, gives the same logits as Samsung's PyTorch model (checked on tiny random models).
 
 ## What is here
 
 - `lbrt/bits.py`: reads and writes the packed weight format (+1/-1 matrices, 32 to a word).
 - `lbrt/layer.py`: one LittleBit layer in plain NumPy, `y = ((((x * v2) @ V^T) * (v1 * u2)) @ U^T) * u1`, plus the optional residual path.
-- `tests/`: checks that our layer and packer give the same numbers as Samsung's code, on random weights, odd sizes, bias and residual.
+- `lbrt/llama.py`: the whole model (embeddings, RMSNorm, rotary positions, grouped-query attention, gated MLP, key/value cache).
+- `lbrt/checkpoint.py`: reads `config.json` and `model.safetensors` (single or sharded, float32/float16/bfloat16) without PyTorch.
+- `tests/`: checks that our layer, packer and whole model give the same numbers as Samsung's code, on random weights, odd sizes, bias, residual, grouped-query attention, tied embeddings and saved folders.
 
 ## Run the tests
 

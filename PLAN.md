@@ -1,7 +1,7 @@
 # Plan
 
 1. **Reference layer in NumPy, checked against Samsung's.** Done. Bit format, one layer, tests.
-2. **Whole-model loader.** Read a checkpoint (`model.safetensors` + `config.json` + `littlebit_config.json`), find every LittleBit layer by
+2. **Whole-model loader.** Done (Llama-style; `rope_scaling` such as Llama 3's is not supported yet, it raises an error). Read a checkpoint (`model.safetensors` + `config.json` + `littlebit_config.json`), find every LittleBit layer by
    its key prefix, and run a full Llama-style forward pass in NumPy (embeddings, attention with RoPE, RMSNorm, MLP) for ONE token at a time.
    Check the logits against Samsung's `LittleBitModel` on a tiny random model.
 3. **Text out.** Tokenizer, KV cache, sampling, a `python -m lbrt chat` command.
