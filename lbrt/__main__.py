@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from . import fast
 from .checkpoint import load_config, load_model
 from .generate import generate_ids, stream_text
 from .sampling import Sampler
@@ -39,7 +40,10 @@ class HFTokenizer:
 def run(args):
     config = load_config(args.folder)
     tok = HFTokenizer(load_tokenizer(args.folder), config)
-    model = load_model(args.folder)
+    use_fast = fast.available() and not args.no_fast
+    if not use_fast:
+        print("(using the slow NumPy version" + ("" if args.no_fast else ": " + fast.why_not()) + ")", file=sys.stderr)
+    model = load_model(args.folder, fast=use_fast)
     sampler = Sampler(args.temperature, args.top_k, args.top_p, args.seed)
     limit = config.get("max_position_embeddings")
 
@@ -74,6 +78,7 @@ def main(argv=None):
     c.add_argument("--top-k", type=int, default=0)
     c.add_argument("--top-p", type=float, default=1.0)
     c.add_argument("--seed", type=int)
+    c.add_argument("--no-fast", action="store_true", help="use the slow NumPy reference instead of the C kernel")
     c.set_defaults(func=run)
     args = ap.parse_args(argv)
     args.func(args)

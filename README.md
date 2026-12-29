@@ -5,7 +5,7 @@ below one bit per weight. Their repo trains and evaluates such models with PyTor
 a small, separate **runtime**: a program that loads a LittleBit checkpoint and runs it on an ordinary
 computer, with no PyTorch and no GPU.
 
-Status: **steps 1, 2 and 3 of 5 done** (see [PLAN.md](PLAN.md)). A whole Llama-style model, loaded from a checkpoint folder and run in
+Status: **steps 1 to 4 of 5 done** (see [PLAN.md](PLAN.md)). A whole Llama-style model, loaded from a checkpoint folder and run in
 NumPy, gives the same logits as Samsung's PyTorch model (checked on tiny random models).
 
 ## What is here
@@ -16,6 +16,8 @@ NumPy, gives the same logits as Samsung's PyTorch model (checked on tiny random 
 - `lbrt/checkpoint.py`: reads `config.json` and `model.safetensors` (single or sharded, float32/float16/bfloat16) without PyTorch.
 - `lbrt/sampling.py`, `lbrt/generate.py`: greedy / temperature / top-k / top-p sampling, and a generate loop that reads the prompt once and then one token at a time through the key/value cache.
 - `python -m lbrt chat FOLDER`: talk to a checkpoint folder (needs `pip install tokenizers` and a `tokenizer.json`; no PyTorch). `--prompt TEXT` answers one prompt; `--temperature 0` is greedy.
+- `lbrt/_kernel.c`, `lbrt/fast.py`: the fast C kernel (built on first use with your C compiler; falls back to NumPy if there is none, or with `LBRT_NO_C=1`). It keeps the +1/-1 matrices packed (32 times less memory than float32) and multiplies with no multiplications: lookup tables of every sign pattern for each 8 inputs, then one lookup and add per 8 columns per row. Use `load_model(folder, fast=True)`; `chat` does this by default (`--no-fast` to turn off). On a 2-core test machine a 4096x4096 product took 1.0 ms against 2.9 ms for NumPy float32 for one token, but only about 1.2x faster for a 16-token prompt, where NumPy's matrix code catches up.
+- `rope_scaling` (also `rope_parameters`): default, `linear` and `llama3` supported (checked against Meta's loop); `yarn`, `dynamic` and `longrope` raise an error when the model loads.
 - `tests/`: checks that our layer, packer and whole model give the same numbers as Samsung's code, on random weights, odd sizes, bias, residual, grouped-query attention, tied embeddings and saved folders.
 
 ## Run the tests

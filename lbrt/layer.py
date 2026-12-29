@@ -8,6 +8,7 @@ So y = W x is worked out right to left:  x * v2  ->  V  ->  * (v1 * u2)  ->  U  
 from dataclasses import dataclass
 import numpy as np
 from .bits import unpack_pm1
+from . import fast as _fast
 
 
 @dataclass
@@ -24,28 +25,60 @@ class _Path:
         return (h @ self.U.T) * self.u1
 
 
+@dataclass
+class _FastPath:
+    """Same maths as _Path, but the +-1 matrices stay packed (32 to a word) and the C kernel multiplies by them.
+    About 32 times less memory than float32 matrices, and no multiplications in the big products."""
+    Vp: np.ndarray   # (s, words(in)) uint32
+    Up: np.ndarray   # (out, words(s)) uint32
+    in_features: int
+    split: int
+    v2: np.ndarray
+    v1u2: np.ndarray
+    u1: np.ndarray
+
+    def apply(self, x: np.ndarray) -> np.ndarray:
+        h = _fast.pm1_matmat(self.Vp, self.in_features, x * self.v2)
+        h *= self.v1u2
+        return _fast.pm1_matmat(self.Up, self.split, h) * self.u1
+
+
 class LittleBitLayer:
-    def __init__(self, paths: list[_Path], bias: np.ndarray | None = None):
+    def __init__(self, paths: list, bias: np.ndarray | None = None):
         self.paths = paths
         self.bias = bias
-        self.in_features = paths[0].V.shape[1]
-        self.out_features = paths[0].U.shape[0]
+        p = paths[0]
+        if isinstance(p, _FastPath):
+            self.in_features, self.out_features = p.in_features, p.Up.shape[0]
+        else:
+            self.in_features, self.out_features = p.V.shape[1], p.U.shape[0]
 
     @classmethod
-    def from_state(cls, state: dict, prefix: str = "", bias: np.ndarray | None = None) -> "LittleBitLayer":
+    def from_state(cls, state: dict, prefix: str = "", bias: np.ndarray | None = None, fast: bool = False) -> "LittleBitLayer":
         """Build from a checkpoint's tensors (as NumPy arrays), where `prefix` is e.g. 'model.layers.0.self_attn.q_proj.'.
 
         Expected keys, per path (suffix '' and, if present, '_R'):
           U{sfx}_packed, U{sfx}_shape, V{sfx}_packed, V{sfx}_shape, u1{sfx}, u2{sfx}, v1{sfx}, v2{sfx}
+
+        fast=True keeps the matrices packed and uses the C kernel (raises if it cannot be built).
         """
+        if fast and not _fast.available():
+            raise RuntimeError("fast=True but the C kernel is not available: " + _fast.why_not())
         paths = []
         for sfx in ("", "_R"):
             if prefix + f"U{sfx}_packed" not in state:
                 continue
             get = lambda k: np.asarray(state[prefix + k])
-            V = unpack_pm1(get(f"V{sfx}_packed"), tuple(int(i) for i in get(f"V{sfx}_shape")))
-            U = unpack_pm1(get(f"U{sfx}_packed"), tuple(int(i) for i in get(f"U{sfx}_shape")))
+            vshape = tuple(int(i) for i in get(f"V{sfx}_shape"))
+            ushape = tuple(int(i) for i in get(f"U{sfx}_shape"))
             f = lambda k: get(k).astype(np.float32).reshape(-1)
+            if fast:
+                paths.append(_FastPath(np.ascontiguousarray(get(f"V{sfx}_packed")).view(np.uint32),
+                                       np.ascontiguousarray(get(f"U{sfx}_packed")).view(np.uint32),
+                                       vshape[1], vshape[0], f(f"v2{sfx}"), f(f"v1{sfx}") * f(f"u2{sfx}"), f(f"u1{sfx}")))
+                continue
+            V = unpack_pm1(get(f"V{sfx}_packed"), vshape)
+            U = unpack_pm1(get(f"U{sfx}_packed"), ushape)
             paths.append(_Path(V, U, f(f"v2{sfx}"), f(f"v1{sfx}") * f(f"u2{sfx}"), f(f"u1{sfx}")))
         if not paths:
             raise KeyError(f"no LittleBit weights under prefix {prefix!r}")

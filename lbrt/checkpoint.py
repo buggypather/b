@@ -50,7 +50,7 @@ def load_config(folder) -> dict:
     return json.loads((Path(folder) / "config.json").read_text())
 
 
-def load_model(folder):
-    """Folder -> LlamaModel."""
+def load_model(folder, fast: bool = False):
+    """Folder -> LlamaModel. fast=True uses the C kernel and keeps the +-1 matrices packed."""
     from .llama import LlamaModel
-    return LlamaModel(load_config(folder), load_state(folder))
+    return LlamaModel(load_config(folder), load_state(folder), fast=fast)

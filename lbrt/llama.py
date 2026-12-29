@@ -20,12 +20,12 @@ class Dense:
         return y if self.b is None else y + self.b
 
 
-def load_linear(state: dict, prefix: str):
+def load_linear(state: dict, prefix: str, fast: bool = False):
     """prefix like 'model.layers.0.mlp.up_proj.' -> LittleBitLayer if packed, else Dense."""
     bias = state.get(prefix + "bias")
     bias = None if bias is None else np.asarray(bias, dtype=np.float32)
     if prefix + "U_packed" in state:
-        return LittleBitLayer.from_state(state, prefix, bias)
+        return LittleBitLayer.from_state(state, prefix, bias, fast=fast)
     return Dense(state[prefix + "weight"], bias)
 
 
@@ -38,8 +38,33 @@ def silu(x):
     return x / (1.0 + np.exp(-x))
 
 
-def rope_tables(head_dim, positions, theta):
+def rope_inv_freq(head_dim, theta, scaling=None):
+    """The rotation speed of each pair of dimensions. `scaling` is the config's rope_scaling (or rope_parameters) dict.
+
+    Supported: none/"default", "linear" (positions squeezed by `factor`), and "llama3" (Llama 3.1+: slow the low
+    frequencies by `factor`, keep the high ones, blend in between). Written to match Hugging Face's formulas.
+    """
     inv = 1.0 / (theta ** (np.arange(0, head_dim, 2, dtype=np.float32) / head_dim))
+    kind = (scaling or {}).get("rope_type", (scaling or {}).get("type"))
+    if kind in (None, "default"):
+        return inv
+    factor = float(scaling["factor"])
+    if kind == "linear":
+        return inv / factor
+    if kind == "llama3":
+        low, high = float(scaling["low_freq_factor"]), float(scaling["high_freq_factor"])
+        old = float(scaling["original_max_position_embeddings"])
+        wavelen = 2 * np.pi / inv
+        scaled = np.where(wavelen > old / low, inv / factor, inv)
+        smooth = (old / wavelen - low) / (high - low)
+        blended = (1 - smooth) * scaled / factor + smooth * scaled
+        medium = ~(wavelen < old / high) & ~(wavelen > old / low)
+        return np.where(medium, blended, scaled).astype(np.float32)
+    raise NotImplementedError(f"rope scaling type {kind!r} is not supported (supported: default, linear, llama3)")
+
+
+def rope_tables(head_dim, positions, theta, scaling=None):
+    inv = rope_inv_freq(head_dim, theta, scaling)
     f = positions[:, None].astype(np.float32) * inv[None, :]
     emb = np.concatenate([f, f], axis=-1)
     return np.cos(emb), np.sin(emb)
@@ -51,17 +76,18 @@ def rotate_half(x):
 
 
 class LlamaModel:
-    def __init__(self, config: dict, state: dict):
+    def __init__(self, config: dict, state: dict, fast: bool = False):
         c = config
-        if c.get("rope_scaling") not in (None, {}) and (c["rope_scaling"].get("rope_type", c["rope_scaling"].get("type")) not in (None, "default")):
-            raise NotImplementedError(f"rope_scaling {c['rope_scaling']} is not supported yet")
+        # newer transformers write rope_parameters (with rope_theta inside); older ones write rope_scaling + rope_theta
+        self.rope = c.get("rope_scaling") or c.get("rope_parameters") or {}
+        rope_inv_freq(2, 10000.0, self.rope)                     # fail now, not on the first token, if unsupported
         self.n_layers = c["num_hidden_layers"]
         self.n_heads = c["num_attention_heads"]
         self.n_kv = c.get("num_key_value_heads", self.n_heads)
         self.hidden = c["hidden_size"]
         self.head_dim = c.get("head_dim") or self.hidden // self.n_heads
         self.eps = c.get("rms_norm_eps", 1e-5)
-        self.theta = c.get("rope_theta", 10000.0)
+        self.theta = c.get("rope_theta", self.rope.get("rope_theta", 10000.0))
         f32 = lambda k: np.asarray(state[k], dtype=np.float32)
         self.embed = f32("model.embed_tokens.weight")
         self.norm = f32("model.norm.weight")
@@ -73,8 +99,8 @@ class LlamaModel:
             self.layers.append({
                 "in_norm": f32(p + "input_layernorm.weight"),
                 "post_norm": f32(p + "post_attention_layernorm.weight"),
-                **{n: load_linear(state, p + f"self_attn.{n}.") for n in ("q_proj", "k_proj", "v_proj", "o_proj")},
-                **{n: load_linear(state, p + f"mlp.{n}.") for n in ("gate_proj", "up_proj", "down_proj")},
+                **{n: load_linear(state, p + f"self_attn.{n}.", fast) for n in ("q_proj", "k_proj", "v_proj", "o_proj")},
+                **{n: load_linear(state, p + f"mlp.{n}.", fast) for n in ("gate_proj", "up_proj", "down_proj")},
             })
 
     def new_cache(self):
@@ -87,7 +113,7 @@ class LlamaModel:
         past = 0 if cache[0] is None else cache[0][0].shape[0]
         n = len(ids)
         x = self.embed[ids]
-        cos, sin = rope_tables(self.head_dim, np.arange(past, past + n), self.theta)
+        cos, sin = rope_tables(self.head_dim, np.arange(past, past + n), self.theta, self.rope)
         for li, L in enumerate(self.layers):
             h = rms_norm(x, L["in_norm"], self.eps)
             q = L["q_proj"](h).reshape(n, self.n_heads, self.head_dim)
