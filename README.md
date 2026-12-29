@@ -5,7 +5,7 @@ below one bit per weight. Their repo trains and evaluates such models with PyTor
 a small, separate **runtime**: a program that loads a LittleBit checkpoint and runs it on an ordinary
 computer, with no PyTorch and no GPU.
 
-Status: **steps 1 and 2 of 5 done** (see [PLAN.md](PLAN.md)). A whole Llama-style model, loaded from a checkpoint folder and run in
+Status: **steps 1, 2 and 3 of 5 done** (see [PLAN.md](PLAN.md)). A whole Llama-style model, loaded from a checkpoint folder and run in
 NumPy, gives the same logits as Samsung's PyTorch model (checked on tiny random models).
 
 ## What is here
@@ -14,6 +14,8 @@ NumPy, gives the same logits as Samsung's PyTorch model (checked on tiny random 
 - `lbrt/layer.py`: one LittleBit layer in plain NumPy, `y = ((((x * v2) @ V^T) * (v1 * u2)) @ U^T) * u1`, plus the optional residual path.
 - `lbrt/llama.py`: the whole model (embeddings, RMSNorm, rotary positions, grouped-query attention, gated MLP, key/value cache).
 - `lbrt/checkpoint.py`: reads `config.json` and `model.safetensors` (single or sharded, float32/float16/bfloat16) without PyTorch.
+- `lbrt/sampling.py`, `lbrt/generate.py`: greedy / temperature / top-k / top-p sampling, and a generate loop that reads the prompt once and then one token at a time through the key/value cache.
+- `python -m lbrt chat FOLDER`: talk to a checkpoint folder (needs `pip install tokenizers` and a `tokenizer.json`; no PyTorch). `--prompt TEXT` answers one prompt; `--temperature 0` is greedy.
 - `tests/`: checks that our layer, packer and whole model give the same numbers as Samsung's code, on random weights, odd sizes, bias, residual, grouped-query attention, tied embeddings and saved folders.
 
 ## Run the tests
@@ -29,7 +31,7 @@ Set `LITTLEBIT_REPO` if the clone is somewhere else. Without it, the comparison 
 
 ## Not here yet
 
-No real model has been run. Samsung's repo is training code and links no finished checkpoints (as of December 2026), so a
+No real model has been run (the chat command is only tested on tiny random models). Samsung's repo is training code and links no finished checkpoints (as of December 2026), so a
 checkpoint has to be trained first or published later. See the plan.
 
 ## Licence
