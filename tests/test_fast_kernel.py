@@ -97,3 +97,27 @@ def test_fast_model_uses_far_less_memory():
                         total += sum(a.nbytes for a in vars(p).values() if isinstance(a, np.ndarray))
         return total
     assert held(LlamaModel(cfg, st, fast=True)) * 8 < held(LlamaModel(cfg, st))
+
+
+def test_info_command_runs(capsys):
+    from lbrt.__main__ import main
+    main(["info"])
+    out = capsys.readouterr().out
+    assert "C kernel" in out and "machine" in out
+
+
+@pytest.mark.parametrize("bits", ["4", "8"])
+def test_both_table_sizes_build_and_agree(bits, tmp_path, monkeypatch):
+    import subprocess, sys, textwrap
+    code = textwrap.dedent("""
+        import numpy as np
+        from lbrt import fast, pack_pm1
+        rng = np.random.default_rng(0)
+        M = np.where(rng.random((9, 77)) < .5, -1, 1).astype(np.int8)
+        x = rng.normal(size=(3, 77)).astype(np.float32)
+        assert abs(fast.pm1_matmat(pack_pm1(M), 77, x) - x @ M.T.astype(np.float32)).max() < 1e-3
+        print("ok")
+    """)
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                       env={**__import__("os").environ, "LBRT_TABLE_BITS": bits, "PYTHONPATH": str(__import__("pathlib").Path(__file__).parents[1])})
+    assert r.stdout.strip() == "ok", r.stderr

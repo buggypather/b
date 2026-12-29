@@ -29,6 +29,10 @@ def _build() -> ctypes.CDLL:
     cache.mkdir(parents=True, exist_ok=True)
     base = ["-O3", "-ffast-math", "-shared", "-fPIC"]
     arch = [] if os.environ.get("LBRT_PORTABLE") else ["-march=native"]
+    gb = os.environ.get("LBRT_TABLE_BITS", "8")          # 8 or 4: see _kernel.c
+    if gb not in ("4", "8"):
+        raise RuntimeError("LBRT_TABLE_BITS must be 4 or 8")
+    base.append(f"-DLB_GB={gb}")
     last = ""
     for extra in (arch + ["-fopenmp"], arch, ["-fopenmp"], []):      # take the best flags this compiler accepts
         flags = base + extra

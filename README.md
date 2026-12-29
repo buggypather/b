@@ -5,7 +5,7 @@ below one bit per weight. Their repo trains and evaluates such models with PyTor
 a small, separate **runtime**: a program that loads a LittleBit checkpoint and runs it on an ordinary
 computer, with no PyTorch and no GPU.
 
-Status: **steps 1 to 4 of 5 done** (see [PLAN.md](PLAN.md)). A whole Llama-style model, loaded from a checkpoint folder and run in
+Status: **steps 1 to 4 of 5 done; step 5 (phone) is set up but not yet run on a real phone** (see [PLAN.md](PLAN.md)). A whole Llama-style model, loaded from a checkpoint folder and run in
 NumPy, gives the same logits as Samsung's PyTorch model (checked on tiny random models).
 
 ## What is here
@@ -40,3 +40,16 @@ checkpoint has to be trained first or published later. See the plan.
 
 The code in this repo is MIT (see LICENSE). Samsung's LittleBit repo is CC BY-NC 4.0, which allows non-commercial use only; this
 project reads its published format and does not copy its code, but anything built from their trained weights may carry their terms.
+
+## On a phone (Termux)
+
+The kernel is plain C and builds with the phone's own compiler, so there is no separate Android build:
+
+```
+pkg install git
+git clone https://github.com/buggypather/b && cd b
+sh termux-setup.sh
+```
+
+`python -m lbrt info` shows the CPU, memory and whether the kernel built. `python -m lbrt bench` times the kernel against NumPy with 8-bit and
+4-bit lookup tables; set `LBRT_TABLE_BITS=4` if that is faster on your phone (small caches may prefer it). `OMP_NUM_THREADS=n` sets the thread count.

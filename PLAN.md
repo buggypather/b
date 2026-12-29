@@ -7,7 +7,7 @@
 3. **Text out.** Done (prompts are plain text; chat templates are not applied yet). Tokenizer, KV cache, sampling, a `python -m lbrt chat` command.
 4. **Fast C kernel for the desktop.** Done (lookup-table version, OpenMP threads, no SIMD intrinsics yet). Pack bits, add and subtract inputs by the sign bits (no multiplies in the big matrices), use SIMD
    and several cores. Keep the NumPy version as the answer key; the C version must match it.
-5. **Phone.** Build the same C code for Android with the NDK and run it from Termux.
+5. **Phone.** Set up (`termux-setup.sh`, `info`, `bench`, 4-bit tables), NOT yet run on a real phone: the C code has only been built on x86 here, no ARM compiler was available. Build the same C code for Android with the NDK and run it from Termux.
 
 ## What is still unknown
 
