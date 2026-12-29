@@ -51,5 +51,7 @@ git clone https://github.com/buggypather/b && cd b
 sh termux-setup.sh
 ```
 
+If `pkg install libomp` says the package does not exist, skip it: OpenMP only adds more cores, and without it the kernel still works on one.
+
 `python -m lbrt info` shows the CPU, memory and whether the kernel built. `python -m lbrt bench` times the kernel against NumPy with 8-bit and
 4-bit lookup tables; set `LBRT_TABLE_BITS=4` if that is faster on your phone (small caches may prefer it). `OMP_NUM_THREADS=n` sets the thread count.
